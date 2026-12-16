@@ -1,6 +1,6 @@
 {
   "id": "opencode-v2-metrics-plugin",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "pluginFiles": [
     "package.json",
     "src/index.ts",

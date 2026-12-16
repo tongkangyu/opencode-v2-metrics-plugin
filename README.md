@@ -99,13 +99,20 @@ uninstall.cmd -KeepData
 服务端通过 OpenCode V2 事件收集：
 
 - `session.step.started`
+- `session.step.first-token`（首字，2.5.x）
+- `session.step.streamed`（模型流结束，2.5.x）
 - `session.text.started`
 - `session.text.delta`
 - `session.reasoning.delta`
 - `session.step.ended`
 - `session.step.failed`
 
-并通过 `http.request` / `http.response` 钩子测量首包延迟（只读响应流首字节，不改写内容）。由于 V2 在首个字节到达之后才发出 `step.started`，计时先进入会话队列，在 step 建立时回填。
+首包延迟通过两套钩子测量（只读，不改写内容）：
+
+- HTTP 传输：`http.request` / `http.response`，读取响应流首字节；
+- WebSocket 传输（如 `opencode-go`）：`experimental.ws.handshake` / `ws.send` / `ws.receive`，从握手（复用连接时从首个发送帧）到首个响应帧计时。
+
+由于 V2 在首个字节到达之后才发出 `step.started`，计时先进入会话队列，在 step 建立时回填。
 
 GUI 通过 V2 GUI 插件上下文的 `ctx.client.rpc(...)` 读取服务端指标，并在 ComposerPill 渲染。
 
@@ -133,6 +140,13 @@ npm run build
 构建产物为 `dist/gui-experimental.cjs`。最终用户不需要 Node.js 或构建依赖，发布 ZIP 已包含构建产物。
 
 ## 更新日志
+
+### v1.7.0
+
+- 首包支持 WebSocket 传输的 provider（`opencode-go` 等）：通过 `experimental.ws.handshake` / `ws.send` / `ws.receive` 测量握手到首个响应帧；HTTP 路径保持不变。
+- 首字延迟优先使用 `session.step.first-token` 事件（OpenCode 2.5.x），`text.started` / delta 仍作为旧版本回退。
+- 速度与生成耗时改用 `session.step.streamed` 作为终点：工具调用结算的等待不再算进模型速度。
+- 补齐 `wsTimings` 在旧共享状态上的初始化，热重载不会丢首包。
 
 ### v1.6.1
 

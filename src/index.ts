@@ -10,6 +10,7 @@ type ActiveStep = {
   networkStartedAt?: number
   streamStartedAt?: number
   lastDeltaAt?: number
+  streamedAt?: number
 }
 
 type SessionStats = {
@@ -47,6 +48,7 @@ type SharedState = {
   steps: Map<string, ActiveStep>
   sessionStats: Map<string, SessionStats>
   pendingNetwork: Map<string, NetworkTiming[]>
+  wsTimings: Map<string, NetworkTiming[]>
   processed: Set<string>
   charsPerToken: number
 }
@@ -63,6 +65,7 @@ const shared: SharedState = (() => {
     steps: new Map(),
     sessionStats: new Map(),
     pendingNetwork: new Map(),
+    wsTimings: new Map(),
     processed: new Set(),
     charsPerToken: DEFAULT_CHARS_PER_TOKEN,
   })
@@ -300,6 +303,121 @@ export default Plugin.define({
       }
     })
 
+    // WebSocket-transport providers (opencode-go, ...) don't go through the
+    // HTTP hooks. The experimental WebSocket hooks carry the same
+    // session/model/kind scope, so time the handshake and first response frame.
+    const wsTimings = (shared.wsTimings ??= new Map())
+    type WsScope = { sessionID: string; providerID?: string; modelID?: string }
+    const wsScope = (event: unknown): WsScope | undefined => {
+      if (!isRecord(event)) return undefined
+      const sessionID = text(event.sessionID)
+      if (!sessionID) return undefined
+      const kind = text(event.kind)
+      if (kind !== undefined && kind !== "primary") return undefined
+      const model = isRecord(event.model) ? event.model : undefined
+      const providerID = model ? text(model.providerID) : undefined
+      const modelID = model ? text(model.modelID) ?? text(model.id) : undefined
+      return { sessionID, providerID, modelID }
+    }
+    const wsMatched = (timing: NetworkTiming, scope: WsScope) =>
+      !(scope.providerID && timing.providerID && timing.providerID !== scope.providerID) &&
+      !(scope.modelID && timing.modelID && timing.modelID !== scope.modelID)
+    const findWsTiming = (scope: WsScope) => {
+      const queue = wsTimings.get(scope.sessionID)
+      if (!queue) return undefined
+      for (let index = queue.length - 1; index >= 0; index--) {
+        const timing = queue[index]
+        if (timing.firstByteAt !== undefined) continue
+        if (wsMatched(timing, scope)) return timing
+      }
+      return undefined
+    }
+    const forgetPendingTiming = (timing: NetworkTiming) => {
+      const pending = pendingNetwork.get(timing.sessionID)
+      if (!pending) return
+      const index = pending.indexOf(timing)
+      if (index >= 0) pending.splice(index, 1)
+      if (pending.length === 0) pendingNetwork.delete(timing.sessionID)
+    }
+    const dropWsTimings = (scope: WsScope) => {
+      const queue = wsTimings.get(scope.sessionID)
+      if (!queue) return
+      for (let index = queue.length - 1; index >= 0; index--) {
+        const timing = queue[index]
+        if (timing.firstByteAt !== undefined || !wsMatched(timing, scope)) continue
+        queue.splice(index, 1)
+        forgetPendingTiming(timing)
+      }
+      if (queue.length === 0) wsTimings.delete(scope.sessionID)
+    }
+    const createWsTiming = (scope: WsScope, startedAt: number) => {
+      const timing: NetworkTiming = {
+        sessionID: scope.sessionID,
+        providerID: scope.providerID,
+        modelID: scope.modelID,
+        startedAt,
+      }
+      const queue = wsTimings.get(scope.sessionID) ?? []
+      queue.push(timing)
+      while (queue.length > MAX_PENDING_NETWORK) queue.shift()
+      wsTimings.set(scope.sessionID, queue)
+      attachPendingNetwork(timing)
+      return timing
+    }
+
+    try {
+      await (ctx.session.hook as any)("experimental.ws.handshake", (event: any) => {
+        try {
+          const scope = wsScope(event)
+          if (!scope) return
+          // One handshake per model call, even on a reused socket.
+          dropWsTimings(scope)
+          createWsTiming(scope, Date.now())
+        } catch (error) {
+          console.error("opencode-v2-metrics: ws.handshake hook failed", error)
+        }
+      })
+    } catch {
+      // Older hosts don't expose the WebSocket hooks.
+    }
+
+    try {
+      await (ctx.session.hook as any)("experimental.ws.send", (event: any) => {
+        try {
+          const scope = wsScope(event)
+          if (!scope) return
+          // Reused sockets skip the handshake; start from the first outbound frame.
+          if (!findWsTiming(scope)) createWsTiming(scope, Date.now())
+        } catch (error) {
+          console.error("opencode-v2-metrics: ws.send hook failed", error)
+        }
+      })
+    } catch {
+      // Older hosts don't expose the WebSocket hooks.
+    }
+
+    try {
+      await (ctx.session.hook as any)("experimental.ws.receive", (event: any) => {
+        try {
+          const scope = wsScope(event)
+          if (!scope) return
+          const timing = findWsTiming(scope)
+          if (!timing) return
+          timing.firstByteAt = Date.now()
+          applyNetworkFirstByte(timing)
+          const queue = wsTimings.get(scope.sessionID)
+          if (!queue) return
+          const index = queue.indexOf(timing)
+          if (index >= 0) queue.splice(index, 1)
+          if (queue.length === 0) wsTimings.delete(scope.sessionID)
+        } catch (error) {
+          console.error("opencode-v2-metrics: ws.receive hook failed", error)
+        }
+      })
+    } catch {
+      // Older hosts don't expose the WebSocket hooks.
+    }
+
     const controller = new AbortController()
     void (async () => {
       for await (const rawEvent of ctx.event.subscribe({ signal: controller.signal })) {
@@ -335,6 +453,7 @@ export default Plugin.define({
           sessionStats.delete(sessionID)
           lastEmitAt.delete(sessionID)
           pendingNetwork.delete(sessionID)
+          wsTimings.delete(sessionID)
           for (const key of steps.keys()) {
             if (key.startsWith(`${sessionID}:`)) steps.delete(key)
           }
@@ -396,6 +515,40 @@ export default Plugin.define({
             }
           }
           emit(metrics, true)
+          continue
+        }
+
+        if (eventType === "session.step.first-token") {
+          const sessionID = text(data.sessionID)
+          const assistantMessageID = text(data.assistantMessageID)
+          if (!sessionID || !assistantMessageID) continue
+
+          const step = steps.get(`${sessionID}:${assistantMessageID}`)
+          if (!step) continue
+
+          const firstTokenAt = number(event.created) ?? Date.now()
+          if (step.metrics.firstTextAt === undefined) {
+            step.metrics.firstTextAt = firstTokenAt
+            step.metrics.firstTokenMs = Math.max(0, firstTokenAt - step.metrics.startedAt)
+            step.streamStartedAt ??= firstTokenAt
+            step.lastDeltaAt = Math.max(step.lastDeltaAt ?? 0, firstTokenAt)
+          }
+          emit({ ...step.metrics }, true)
+          continue
+        }
+
+        if (eventType === "session.step.streamed") {
+          const sessionID = text(data.sessionID)
+          const assistantMessageID = text(data.assistantMessageID)
+          if (!sessionID || !assistantMessageID) continue
+
+          const step = steps.get(`${sessionID}:${assistantMessageID}`)
+          if (!step) continue
+
+          const streamedAt = number(event.created) ?? Date.now()
+          step.streamedAt = streamedAt
+          step.metrics.generationMs = Math.max(0, streamedAt - step.metrics.startedAt)
+          emit({ ...step.metrics })
           continue
         }
 
@@ -478,16 +631,20 @@ export default Plugin.define({
           const tokens = isRecord(data.tokens) ? data.tokens : undefined
           const cache = tokens && isRecord(tokens.cache) ? tokens.cache : undefined
           const completedAt = number(event.created) ?? Date.now()
+          // The provider stream ends before tool calls settle; step.ended is
+          // published after tool settlement, so use the stream boundary when
+          // the host reports it (2.5.x) to keep tool time out of the speed.
+          const wallEnd = step.streamedAt ?? completedAt
           const outputTokens = tokens ? number(tokens.output) : undefined
           const inputTokens = tokens ? number(tokens.input) : undefined
           const reasoningTokens = tokens ? number(tokens.reasoning) : undefined
           const cacheReadTokens = cache ? number(cache.read) : undefined
           const cacheWriteTokens = cache ? number(cache.write) : undefined
           const exactCacheRate = cacheRate(inputTokens, cacheReadTokens)
-          const wallMs = Math.max(0, completedAt - previous.startedAt)
+          const wallMs = Math.max(0, wallEnd - previous.startedAt)
           const streamMs =
             step.streamStartedAt !== undefined
-              ? Math.max(0, (step.lastDeltaAt ?? completedAt) - step.streamStartedAt)
+              ? Math.max(0, (step.lastDeltaAt ?? wallEnd) - step.streamStartedAt)
               : 0
           const totalGeneratedTokens =
             outputTokens !== undefined || reasoningTokens !== undefined
