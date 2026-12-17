@@ -25,7 +25,7 @@ OpenCode V2 Desktop 指标插件，在输入框上方显示速度、首包延迟
 - `首包 X` —— HTTP 响应体第一个字节，最接近网络真实延迟；
 - `到达 X` —— 首字时间（含排队与模型启动），首包拿不到时自动降级。
 
-悬停可看到：平均/上次速度、含思考耗时、网络首包/平均首包/首字、输入与缓存读 token、已完成步数、模型。
+点击胶囊可打开详细指标面板：实时/平均/上次速度、含思考耗时、网络首包/平均首包/首字、输入与缓存读 token、缓存命中率、已完成步数、模型。
 
 ## 口径说明
 
@@ -114,7 +114,7 @@ uninstall.cmd -KeepData
 
 由于 V2 在首个字节到达之后才发出 `step.started`，计时先进入会话队列，在 step 建立时回填。
 
-GUI 通过 V2 GUI 插件上下文的 `ctx.client.rpc(...)` 读取服务端指标，并在 ComposerPill 渲染。
+GUI 通过根目录 `plugin.toml` 声明（本地插件约定根文件布局，`entry = "init.js"`，需要 `server-write` 能力），由 `init.js` 通过 `Server.RpcAsync("opencode-v2-metrics", "get", { sessionID })` 每秒轮询服务端指标并在 ComposerPill 渲染（适配 OpenCode 2.6.x 的新 GUI 插件接口）。
 
 ### 多实例
 
@@ -131,15 +131,25 @@ GUI 通过 V2 GUI 插件上下文的 `ctx.client.rpc(...)` 读取服务端指标
 
 ## 开发
 
+GUI 部分使用 OpenCode Desktop 的 Psychoscript GUI 插件格式：根目录 `plugin.toml` + `init.js`（CommonJS，无需编译或打包）。服务端入口为根目录 `index.ts`，RPC 入口为根目录 `rpc.ts`，分别转发到 `src/index.ts` 与 `src/rpc.ts`。`package.json` 有意不声明 `exports`，让本地插件目录使用 OpenCode Desktop 的约定根文件布局（已在本机 OpenCode Desktop 2.6.0 实测；带 `exports` 时将 `./gui-experimental` 指向 `.toml` 时该版本 Windows 端解析会报 `Cannot find package`）。
+
+服务端 TypeScript 可在安装依赖后做类型检查：
+
 ```powershell
 npm install
 npm run typecheck
-npm run build
 ```
 
-构建产物为 `dist/gui-experimental.cjs`。最终用户不需要 Node.js 或构建依赖，发布 ZIP 已包含构建产物。
+最终用户不需要 Node.js 或构建依赖，发布 ZIP 直接包含 `src/`、根目录入口文件与 `plugin.toml`/`init.js`。
 
 ## 更新日志
+
+### v1.8.0
+
+- 适配 OpenCode 2.6.x Desktop 的新 GUI 插件接口：用 Psychoscript 根目录 `plugin.toml` + CommonJS `init.js` 取代旧 `@opencode/plugin/gui` + Vite 产出的 `dist/gui-experimental.cjs`（OpenCode 2.6.0 已不再加载旧 `.cjs` 包，服务端日志会出现 legacy Electron .cjs GUI bundle 警告）。
+- 采用本地插件约定根文件布局：`index.ts` / `rpc.ts` 转发到 `src/`，GUI 为根目录 `plugin.toml` + `init.js`；`package.json` 移除 `exports`，`manifest.json` 的 `pluginFiles` 同步更新，并移除 Vite 构建脚本、配置与产物。
+- GUI 改用新 GUI 上下文：`Server.RpcAsync("opencode-v2-metrics", "get", { sessionID })` 每秒轮询，`ctx.CreateSignal()` 驱动刷新，`ctx.AddComposerPill({ id: "metrics", order: 90, show, renderMenu })` 渲染胶囊与可点击的详细指标面板（OpenCode 2.6.0 不再使用旧版 `rows` 作为点击菜单，必须提供 `renderMenu` 才会打开 popover）；首次加载需在 Desktop 插件页允许 `server-write` 能力。
+- 指标采集/首包/缓存口径与 `src/index.ts`、`src/rpc.ts` 保持不变。
 
 ### v1.7.0
 

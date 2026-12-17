@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "opencode-v2-metrics-plugin",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -23,17 +23,14 @@
     "cache-hit-rate"
   ],
   "scripts": {
-    "build": "vite build",
     "typecheck": "tsc --noEmit"
-  },
-  "exports": {
-    ".": "./src/index.ts",
-    "./gui-experimental": "./dist/gui-experimental.cjs",
-    "./rpc": "./src/rpc.ts"
   },
   "files": [
     "src",
-    "dist",
+    "index.ts",
+    "rpc.ts",
+    "plugin.toml",
+    "init.js",
     "package.json"
   ],
   "dependencies": {

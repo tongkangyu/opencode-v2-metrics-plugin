@@ -1,11 +1,13 @@
 {
   "id": "opencode-v2-metrics-plugin",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "pluginFiles": [
     "package.json",
+    "index.ts",
+    "rpc.ts",
+    "plugin.toml",
+    "init.js",
     "src/index.ts",
-    "src/rpc.ts",
-    "src/gui.tsx",
-    "dist/gui-experimental.cjs"
+    "src/rpc.ts"
   ]
 }

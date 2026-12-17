@@ -102,7 +102,7 @@ $state = Read-JsonFile $statePath
 $pluginRoot = if ($state -and $state.pluginRoot) { [string]$state.pluginRoot } else { $defaultPluginRoot }
 $dataRoot = if ($state -and $state.dataRoot) { [string]$state.dataRoot } else { $defaultDataRoot }
 $uninstallerRoot = if ($state -and $state.uninstallerRoot) { [string]$state.uninstallerRoot } else { $defaultUninstallerRoot }
-$ownedFiles = if ($state -and $state.ownedFiles) { @($state.ownedFiles) } else { @("package.json", "src\index.ts", "src\rpc.ts", "src\gui.tsx", "dist\gui-experimental.cjs") }
+$ownedFiles = if ($state -and $state.ownedFiles) { @($state.ownedFiles) } else { @("package.json", "index.ts", "rpc.ts", "plugin.toml", "init.js", "src\index.ts", "src\rpc.ts") }
 
 if (-not $Force) {
   $answer = Read-Host "确认卸载 OpenCode V2 Metrics 插件？输入 Y 继续"

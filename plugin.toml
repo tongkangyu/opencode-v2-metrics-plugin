@@ -1,0 +1,10 @@
+# OpenCode Desktop GUI plugin manifest (Psychoscript plugin.toml).
+# The GUI part is plain CommonJS loaded directly by OpenCode Desktop; no bundler step.
+id = "opencode-v2-metrics"
+name = "OpenCode V2 Metrics"
+version = "1.8.0"
+contract = "1.20"
+description = "Shows response speed, first-byte latency and cache hit rate above the composer"
+license = "MIT"
+entry = "init.js"
+capabilities = ["server-write"]
